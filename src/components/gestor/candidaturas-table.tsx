@@ -371,6 +371,7 @@ export function CandidaturasTable({
   const visibleIds = useMemo(() => visible.map((r) => r.id), [visible]);
   const flip = useFlipReorder<HTMLDivElement>(visibleIds, {
     highlightTopOnStatic: sort === "SCORE" || sort === "AI",
+    triggerKey: sort,
   });
   // Na ordenação pela IA ou por pontuação, cada candidato mostra a posição que ocupa dentro da própria vaga.
   const aiRanks = useMemo(
@@ -764,6 +765,7 @@ export function CandidaturasTable({
       <div
         key={row.id}
         ref={flip.getRef(row.id)}
+        data-flip-animate="true"
         onClick={() => router.push(`/candidaturas/${row.id}`)}
         className={
           "group relative cursor-pointer rounded-2xl border bg-white p-3.5 transition-[border-color,box-shadow] hover:border-[#d4d4d8] hover:shadow-[0_4px_16px_-4px_rgba(0,0,0,0.06)] " +
@@ -782,6 +784,7 @@ export function CandidaturasTable({
             />
             {rank !== undefined && !isSelected && (
               <span
+                data-flip-animate="true"
                 className={
                   "animate-in zoom-in-75 fade-in duration-300 absolute -bottom-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold shadow-2xs " +
                   (rank <= 3 ? "text-white" : "bg-[#f1f0ed] text-[#57534e]")

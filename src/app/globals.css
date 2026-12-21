@@ -228,7 +228,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *:not(.animate-ticker):not([data-ticker="marquee"]),
+  *:not(.animate-ticker):not([data-ticker="marquee"]):not([data-flip-animate="true"]),
   *::before,
   *::after {
     scroll-behavior: auto !important;
