@@ -48,7 +48,7 @@ export type CandidaturaRow = {
 
 export type StageKey = AppStatusKey | "ALL";
 
-export type SortKey = "WAITING" | "RECENT" | "SCORE" | "AI";
+export type SortKey = "WAITING" | "RECENT" | "SCORE" | "SCORE_ASC" | "AI";
 
 export type ListFilters = {
   search: string;
@@ -108,25 +108,44 @@ export function countByStage(rows: CandidaturaRow[]): Record<StageKey, number> {
   return counts;
 }
 
-/** Sem análise vai para o fim na ordem por aderência, nunca para o topo. */
+/** Sem análise e impedidos vão para o fim na ordem por aderência/pontuação, nunca para o topo. */
 export function sortRows(
   rows: CandidaturaRow[],
   sort: SortKey
 ): CandidaturaRow[] {
   const time = (row: CandidaturaRow) => new Date(row.createdAt).getTime();
+  const impededRank = (row: CandidaturaRow) => (row.hasImpediment ? 1 : 0);
   return [...rows].sort((a, b) => {
     if (sort === "AI") {
-      // Indicação da IA: quem atende o corte da vaga vem antes; depois o índice; sem nota por último.
+      // Indicação da IA: impedidos por último; quem atende o corte vem antes; depois o índice; sem nota por último.
       const rank = (r: CandidaturaRow) => (r.aiScore === null ? 0 : meetsMinimum(r) ? 2 : 1);
       return (
+        impededRank(a) - impededRank(b) ||
         rank(b) - rank(a) ||
         (b.aiIndex ?? b.aiScore ?? -1) - (a.aiIndex ?? a.aiScore ?? -1) ||
         (b.aiScore ?? -1) - (a.aiScore ?? -1)
       );
     }
+    if (sort === "SCORE") {
+      return (
+        impededRank(a) - impededRank(b) ||
+        (a.aiScore === null ? 1 : 0) - (b.aiScore === null ? 1 : 0) ||
+        (b.aiScore ?? -1) - (a.aiScore ?? -1) ||
+        (b.aiIndex ?? -1) - (a.aiIndex ?? -1) ||
+        time(a) - time(b)
+      );
+    }
+    if (sort === "SCORE_ASC") {
+      return (
+        impededRank(a) - impededRank(b) ||
+        (a.aiScore === null ? 1 : 0) - (b.aiScore === null ? 1 : 0) ||
+        (a.aiScore ?? Number.POSITIVE_INFINITY) - (b.aiScore ?? Number.POSITIVE_INFINITY) ||
+        (a.aiIndex ?? Number.POSITIVE_INFINITY) - (b.aiIndex ?? Number.POSITIVE_INFINITY) ||
+        time(a) - time(b)
+      );
+    }
     if (sort === "WAITING") return time(a) - time(b);
-    if (sort === "RECENT") return time(b) - time(a);
-    return (b.aiScore ?? -1) - (a.aiScore ?? -1);
+    return time(b) - time(a);
   });
 }
 
@@ -143,15 +162,32 @@ export function jobLabel(title: string, code: string | null | undefined): string
   return c ? `${title} #${c}` : title;
 }
 
-/** Junta as candidaturas de cada vaga (ordem das vagas pela 1ª aparição; ordem interna preservada). */
-export function groupRowsByJob(rows: CandidaturaRow[]): CandidaturaRow[] {
+/** Junta as candidaturas de cada vaga (respeita `jobOrder` quando informado; ordem interna preservada). */
+export function groupRowsByJob(
+  rows: CandidaturaRow[],
+  jobOrder?: readonly string[]
+): CandidaturaRow[] {
   const groups = new Map<string, CandidaturaRow[]>();
   for (const row of rows) {
     const list = groups.get(row.jobId);
     if (list) list.push(row);
     else groups.set(row.jobId, [row]);
   }
-  return [...groups.values()].flat();
+  if (!jobOrder || jobOrder.length === 0) {
+    return [...groups.values()].flat();
+  }
+  const result: CandidaturaRow[] = [];
+  for (const id of jobOrder) {
+    const group = groups.get(id);
+    if (group) {
+      result.push(...group);
+      groups.delete(id);
+    }
+  }
+  for (const remaining of groups.values()) {
+    result.push(...remaining);
+  }
+  return result;
 }
 
 /** Pré-entrevista na fila: pedida e sem resposta, ou já respondida (null se nunca pedida). */
@@ -173,7 +209,7 @@ export function aiRankInGroups(rows: CandidaturaRow[]): Map<string, number> {
   const perJob = new Map<string, number>();
   const ranks = new Map<string, number>();
   for (const r of rows) {
-    if (r.aiScore === null) continue;
+    if (r.aiScore === null || r.hasImpediment) continue;
     const next = (perJob.get(r.jobId) ?? 0) + 1;
     perJob.set(r.jobId, next);
     ranks.set(r.id, next);

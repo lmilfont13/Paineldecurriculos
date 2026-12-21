@@ -3,7 +3,17 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { Building2, ChevronDown, ChevronUp, Download, ExternalLink, MapPin } from "lucide-react";
+import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  Building2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  ExternalLink,
+  MapPin,
+  X,
+} from "lucide-react";
 
 import { AiScoreChip } from "@/components/gestor/ai-score-chip";
 import { BulkMessageDialog } from "@/components/gestor/bulk-message-dialog";
@@ -11,6 +21,7 @@ import { CompanyDossierModal } from "@/components/gestor/company-dossier-modal";
 import { ScoreRulerTrigger } from "@/components/gestor/score-ruler-legend";
 import { LiveRefresh } from "@/components/gestor/live-refresh";
 import { Toast } from "@/components/gestor/toast";
+import { useFlipReorder } from "@/components/gestor/use-flip-reorder";
 import {
   bulkSetApplicationStatusAction,
   deleteApplicationsAction,
@@ -65,7 +76,8 @@ const TABS: { key: StageKey; label: string }[] = [
 const SORT_LABELS: Record<SortKey, string> = {
   WAITING: "Quem espera há mais tempo",
   RECENT: "Mais recentes",
-  SCORE: "Maior aderência",
+  SCORE: "Maior pontuação",
+  SCORE_ASC: "Menor pontuação",
   AI: "Indicação da IA (melhores primeiro)",
 };
 
@@ -348,15 +360,38 @@ export function CandidaturasTable({
     [scoped, tab, sort]
   );
 
-  // Com várias vagas e sem filtro de vaga, os candidatos ficam agrupados por vaga.
+  // Com várias vagas e sem filtro de vaga, os candidatos ficam agrupados por vaga na ordem fixa de `jobs`.
   const showGroups = !jobId && jobs.length > 1;
+  const jobOrder = useMemo(() => jobs.map((j) => j.id), [jobs]);
   const ordered = useMemo(
-    () => (showGroups ? groupRowsByJob(filtered) : filtered),
-    [filtered, showGroups]
+    () => (showGroups ? groupRowsByJob(filtered, jobOrder) : filtered),
+    [filtered, showGroups, jobOrder]
   );
   const visible = ordered.slice(0, limit);
-  // Na ordenação pela IA, cada candidato mostra a posição que ocupa dentro da própria vaga.
-  const aiRanks = useMemo(() => (sort === "AI" ? aiRankInGroups(ordered) : null), [sort, ordered]);
+  const visibleIds = useMemo(() => visible.map((r) => r.id), [visible]);
+  const flip = useFlipReorder<HTMLDivElement>(visibleIds, {
+    highlightTopOnStatic: sort === "SCORE" || sort === "AI",
+  });
+  // Na ordenação pela IA ou por pontuação, cada candidato mostra a posição que ocupa dentro da própria vaga.
+  const aiRanks = useMemo(
+    () => (sort === "AI" || sort === "SCORE" ? aiRankInGroups(ordered) : null),
+    [sort, ordered]
+  );
+
+  function applySortWithFlip(nextSort: SortKey) {
+    if (nextSort === sort) return;
+    flip.capture();
+    setSort(nextSort);
+  }
+
+  function toggleScoreSort() {
+    if (sort === "SCORE") applySortWithFlip("SCORE_ASC");
+    else applySortWithFlip("SCORE");
+  }
+
+  function resetScoreSort() {
+    applySortWithFlip(tab === "PENDING" ? "WAITING" : "RECENT");
+  }
   const jobCounts = useMemo(
     () =>
       filtered.reduce<Record<string, number>>((acc, r) => {
@@ -728,9 +763,10 @@ export function CandidaturasTable({
     return (
       <div
         key={row.id}
+        ref={flip.getRef(row.id)}
         onClick={() => router.push(`/candidaturas/${row.id}`)}
         className={
-          "group relative cursor-pointer rounded-2xl border bg-white p-3.5 transition-all hover:border-[#d4d4d8] hover:shadow-[0_4px_16px_-4px_rgba(0,0,0,0.06)] " +
+          "group relative cursor-pointer rounded-2xl border bg-white p-3.5 transition-[border-color,box-shadow] hover:border-[#d4d4d8] hover:shadow-[0_4px_16px_-4px_rgba(0,0,0,0.06)] " +
           (isSelected
             ? "border-[#0a0a0a] ring-1 ring-[#0a0a0a]/10"
             : "border-[#e4e4e7]")
@@ -747,11 +783,15 @@ export function CandidaturasTable({
             {rank !== undefined && !isSelected && (
               <span
                 className={
-                  "absolute -bottom-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold shadow-2xs " +
+                  "animate-in zoom-in-75 fade-in duration-300 absolute -bottom-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold shadow-2xs " +
                   (rank <= 3 ? "text-white" : "bg-[#f1f0ed] text-[#57534e]")
                 }
                 style={rank <= 3 ? { backgroundColor: "var(--brand-primary)" } : undefined}
-                title="Posição pela indicação da IA nesta vaga"
+                title={
+                  sort === "AI"
+                    ? "Posição pela indicação da IA nesta vaga"
+                    : "Posição por pontuação nesta vaga"
+                }
               >
                 {rank}º
               </span>
@@ -1142,7 +1182,7 @@ export function CandidaturasTable({
 
         <select
           value={sort}
-          onChange={(e) => setSort(e.target.value as SortKey)}
+          onChange={(e) => applySortWithFlip(e.target.value as SortKey)}
           aria-label="Ordenar por"
           className="h-9 rounded-xl border border-[#e4e4e7] bg-white px-2.5 text-[12px] text-[#52525b] focus:border-[#0a0a0a] focus:outline-none"
         >
@@ -1299,6 +1339,64 @@ export function CandidaturasTable({
             style={{ backgroundColor: "var(--brand-tint)", color: "var(--brand-primary)" }}
           >
             Aprovar {readyToPass.length} acima do corte
+          </button>
+        )}
+
+        {sort === "SCORE" || sort === "SCORE_ASC" ? (
+          <div
+            className={
+              "inline-flex h-9 items-center overflow-hidden rounded-xl shadow-2xs transition-colors " +
+              (sort === "SCORE_ASC" ? "bg-[#0a0a0a] text-white" : "")
+            }
+            style={
+              sort === "SCORE"
+                ? {
+                    backgroundColor: "var(--brand-primary)",
+                    color: "var(--brand-foreground)",
+                  }
+                : undefined
+            }
+          >
+            <button
+              type="button"
+              onClick={toggleScoreSort}
+              title="Clique para inverter a ordem de pontuação"
+              className="inline-flex h-full items-center gap-1.5 px-3 text-[12px] font-semibold transition-opacity hover:opacity-90"
+            >
+              {sort === "SCORE" ? (
+                <ArrowDownWideNarrow className="size-3.5 shrink-0" />
+              ) : (
+                <ArrowUpNarrowWide className="size-3.5 shrink-0" />
+              )}
+              <span>
+                {sort === "SCORE"
+                  ? "Pontuação: Maior → Menor"
+                  : "Pontuação: Menor → Maior"}
+              </span>
+            </button>
+            <span className="h-4 w-px bg-white/25" aria-hidden />
+            <button
+              type="button"
+              onClick={resetScoreSort}
+              aria-label="Voltar à ordem padrão"
+              title="Voltar à ordem padrão"
+              className="inline-flex h-full items-center justify-center px-2.5 transition-opacity hover:opacity-80"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={toggleScoreSort}
+            title="Reordenar os cartões por pontuação com animação"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#e4e4e7] bg-white px-3 text-[12px] font-semibold text-[#0a0a0a] shadow-2xs transition hover:border-[#d4d4d8] hover:bg-[#fafaf9]"
+          >
+            <ArrowDownWideNarrow
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--brand-primary)" }}
+            />
+            <span>Ordenar por pontuação</span>
           </button>
         )}
 
@@ -1468,6 +1566,7 @@ export function CandidaturasTable({
             <Fragment key={row.id}>
             {groupHeader(row, index, "list")}
             <div
+              ref={flip.getRef(row.id)}
               className={
                 `grid ${cols} items-center gap-3 border-b border-[#e4e4e7] px-4 py-4 transition-colors last:border-b-0 hover:bg-[#fafaf9] md:gap-4 md:px-5 ` +
                 (isSelected ? "bg-[#fafaf9]" : "")
@@ -1495,7 +1594,11 @@ export function CandidaturasTable({
                       <span
                         className={"mr-1.5 rounded-full px-1.5 py-0.5 align-middle text-[10px] font-bold " + ((aiRanks.get(row.id) as number) <= 3 ? "text-white" : "bg-[#f1f0ed] text-[#71717a]")}
                         style={(aiRanks.get(row.id) as number) <= 3 ? { backgroundColor: "var(--brand-primary)" } : undefined}
-                        title="Posição pela indicação da IA nesta vaga"
+                        title={
+                          sort === "AI"
+                            ? "Posição pela indicação da IA nesta vaga"
+                            : "Posição por pontuação nesta vaga"
+                        }
                       >
                         {aiRanks.get(row.id)}º
                       </span>
