@@ -65,7 +65,13 @@ import {
 import { formatInterviewAt } from "@/server/models/interview.model";
 import { formatPhone } from "@/lib/phone";
 import { titleCasePt } from "@/server/models/text.model";
-import { formatBirthDate, extractBirthDateFromAnswers, parseBirthDate } from "@/server/models/age.model";
+import {
+  ageOn,
+  formatBirthDate,
+  extractBirthDateFromAnswers,
+  parseBirthDate,
+} from "@/server/models/age.model";
+import { buildDossierParecer } from "@/server/models/dossier-format.model";
 import { extractBirthDateFromText } from "@/server/models/cv-search.model";
 import { formatAddress } from "@/server/models/address.model";
 import { readTenure } from "@/server/models/tenure.model";
@@ -1824,6 +1830,7 @@ export type CompanyCandidateDossierItem = {
   name: string;
   cpf: string;
   rg: string;
+  age: number | null;
   birthDateFormatted: string;
   email: string;
   phone: string;
@@ -1841,6 +1848,7 @@ export type CompanyCandidateDossierItem = {
   cnhInfo: string;
   parecerText: string;
   companiesAttended: string;
+  companiesAttendedList: string[];
   jobTitle: string;
   status: string;
   location: string;
@@ -1882,11 +1890,13 @@ export async function getCompanyReportDossier(
       [app.neighborhood, [app.city, app.state].filter(Boolean).join("/")].filter(Boolean).join(" - ") ||
       "Não informado";
 
-    const effectiveBirth =
+    const effectiveBirth = parseBirthDate(
       app.birthDate ??
-      (app as any).candidate?.birthDate ??
-      extractBirthDateFromAnswers(app.answers) ??
-      extractBirthDateFromText(app.resumeText);
+        app.candidate?.birthDate ??
+        extractBirthDateFromAnswers(app.answers) ??
+        extractBirthDateFromText(app.resumeText)
+    );
+    const realAge = effectiveBirth ? ageOn(effectiveBirth) : null;
     const birthDateFormatted = formatBirthDate(effectiveBirth) || "Não informada";
 
     // CPF e RG limpos sem asteriscos, pois são avaliados no compliance admissional (Ever / GPS)
@@ -1946,42 +1956,41 @@ export async function getCompanyReportDossier(
     // Principais Clientes / Marcas Atendidas (extraído de aiTenure ou currículo)
     const tenure = readTenure(app.aiTenure, app.resumeText);
     const tenureCompanies = tenure?.empresas && tenure.empresas.length > 0 ? tenure.empresas : [];
+    const companiesAttendedList =
+      tenureCompanies.length > 0
+        ? tenureCompanies.slice(0, 6).map((c) => `${c.empresa} (${c.duracaoFormatada})`)
+        : ["Experiências detalhadas no currículo em anexo"];
     let companiesAttended = "";
     if (tenureCompanies.length > 0) {
-      const items = tenureCompanies.slice(0, 6).map((c) => `${c.empresa} (${c.duracaoFormatada})`);
       companiesAttended =
-        items.length === 1 ? items[0] : `${items.slice(0, -1).join(", ")} e ${items[items.length - 1]}`;
+        companiesAttendedList.length === 1
+          ? companiesAttendedList[0]
+          : `${companiesAttendedList.slice(0, -1).join(", ")} e ${companiesAttendedList[companiesAttendedList.length - 1]}`;
     } else {
-      companiesAttended = "Experiências detalhadas no currículo em anexo";
+      companiesAttended = companiesAttendedList[0];
     }
 
-    // Parecer enriquecido no padrão Ever / GPS
+    // Parecer enriquecido no padrão Ever / GPS, com idade sempre sincronizada à data de nascimento real
     const baseSummary =
       app.professionalSummary?.trim() ||
       app.aiReasoning?.trim() ||
       app.aiProfile?.trim() ||
       "Possui experiência profissional sólida e perfil alinhado aos requisitos da vaga.";
 
-    const cnhVehicleParts = [
-      cnhInfo,
-      vehicleInfo ? `${vehicleInfo}` : null,
-    ]
-      .filter(Boolean)
-      .join(". ");
-
-    const parecerText = [
-      familyInfo ? `${familyInfo} |` : null,
+    const parecerText = buildDossierParecer({
+      familyInfo,
       baseSummary,
-      cnhVehicleParts ? `${cnhVehicleParts}.` : null,
-    ]
-      .filter(Boolean)
-      .join(" ");
+      cnhInfo,
+      vehicleInfo,
+      realAge,
+    });
 
     return {
       id: app.id,
       name: app.name,
       cpf: cpfClean,
       rg: rgClean,
+      age: realAge,
       birthDateFormatted,
       email: app.email,
       phone: formatPhone(app.phone) || app.phone || "Não informado",
@@ -1999,6 +2008,7 @@ export async function getCompanyReportDossier(
       cnhInfo,
       parecerText,
       companiesAttended,
+      companiesAttendedList,
       jobTitle: app.job?.title || "",
       status: app.status,
       location,

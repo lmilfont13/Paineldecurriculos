@@ -137,6 +137,11 @@ export function findApplicationsForCompanyReport(companyId: string, ids: string[
           field: true,
         },
       },
+      candidate: {
+        select: {
+          birthDate: true,
+        },
+      },
       job: {
         select: {
           id: true,

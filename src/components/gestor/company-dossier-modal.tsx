@@ -3,20 +3,23 @@
 import { useState } from "react";
 import {
   X,
-  Copy,
   Check,
   Printer,
   Mail,
   Phone,
-  Shirt,
-  MapPin,
   FileSpreadsheet,
   MessageCircle,
   Building2,
-  Calendar,
-  FileCheck2,
 } from "lucide-react";
 import type { CompanyCandidateDossierItem } from "@/server/services/application.service";
+import {
+  formatAllCandidatesEmailHtml,
+  formatAllCandidatesEmailPlain,
+  formatAllCandidatesWhatsApp,
+  formatCandidateEmailHtml,
+  formatCandidateEmailPlain,
+  formatCandidateWhatsApp,
+} from "@/server/models/dossier-format.model";
 
 export type CompanyDossierModalProps = {
   open: boolean;
@@ -26,6 +29,28 @@ export type CompanyDossierModalProps = {
   candidates: CompanyCandidateDossierItem[];
 };
 
+type CopyChannel = "whatsapp" | "email";
+
+async function copyEmailToClipboard(html: string, plain: string): Promise<void> {
+  if (
+    typeof ClipboardItem !== "undefined" &&
+    typeof navigator.clipboard?.write === "function"
+  ) {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([plain], { type: "text/plain" }),
+        }),
+      ]);
+      return;
+    } catch {
+      // Fallback para texto simples se o navegador bloquear ClipboardItem
+    }
+  }
+  await navigator.clipboard.writeText(plain);
+}
+
 export function CompanyDossierModal({
   open,
   onClose,
@@ -33,52 +58,52 @@ export function CompanyDossierModal({
   jobTitle,
   candidates,
 }: CompanyDossierModalProps) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [copiedAll, setCopiedAll] = useState(false);
+  const [copiedSingle, setCopiedSingle] = useState<{
+    id: string;
+    channel: CopyChannel;
+  } | null>(null);
+  const [copiedAllChannel, setCopiedAllChannel] = useState<CopyChannel | null>(null);
   const [activeView, setActiveView] = useState<"standard" | "cards" | "table">("standard");
+  const [previewChannel, setPreviewChannel] = useState<CopyChannel>("whatsapp");
 
   if (!open || candidates.length === 0) return null;
 
-  // Formata o candidato no modelo oficial para envio
-  function formatCandidateStandard(c: CompanyCandidateDossierItem): string {
-    return [
-      `Nome completo: ${c.name}`,
-      `CPF: ${c.cpf}`,
-      `RG: ${c.rg}`,
-      `Data de nascimento: ${c.birthDateFormatted}`,
-      `• CONTATOS:`,
-      `Telefone: ${c.phone}`,
-      `E-mail: ${c.email}`,
-      `• INFORMAÇÕES ADICIONAIS`,
-      `Uniforme: ${c.uniform.formatted}`,
-      `Possui conta no Itaú?: ${c.itauAccount}`,
-      `Endereço completo: ${c.fullAddress}`,
-      `• PARECER: ${c.parecerText}`,
-      `Principais Clientes/Marcas Atendidas: ${c.companiesAttended}`,
-    ].join("\n");
+  function markAllCopied(channel: CopyChannel) {
+    setCopiedAllChannel(channel);
+    setTimeout(() => {
+      setCopiedAllChannel((cur) => (cur === channel ? null : cur));
+    }, 3000);
   }
 
-  // Formata todos os candidatos selecionados no modelo oficial
-  function formatAllCandidatesStandard(): string {
-    return candidates
-      .map((c) => formatCandidateStandard(c))
-      .join("\n\n──────────────────────────────────────────────\n\n");
+  function markSingleCopied(id: string, channel: CopyChannel) {
+    setCopiedSingle({ id, channel });
+    setTimeout(() => {
+      setCopiedSingle((cur) =>
+        cur && cur.id === id && cur.channel === channel ? null : cur
+      );
+    }, 3000);
   }
 
-  function handleCopyAll() {
-    const text = formatAllCandidatesStandard();
-    navigator.clipboard.writeText(text).then(() => {
-      setCopiedAll(true);
-      setTimeout(() => setCopiedAll(false), 3000);
-    });
+  function handleCopyAllWhatsApp() {
+    const text = formatAllCandidatesWhatsApp(candidates, jobTitle);
+    navigator.clipboard.writeText(text).then(() => markAllCopied("whatsapp"));
   }
 
-  function handleCopySingle(c: CompanyCandidateDossierItem) {
-    const text = formatCandidateStandard(c);
-    navigator.clipboard.writeText(text).then(() => {
-      setCopiedId(c.id);
-      setTimeout(() => setCopiedId(null), 3000);
-    });
+  function handleCopyAllEmail() {
+    const html = formatAllCandidatesEmailHtml(candidates, jobTitle);
+    const plain = formatAllCandidatesEmailPlain(candidates, jobTitle);
+    void copyEmailToClipboard(html, plain).then(() => markAllCopied("email"));
+  }
+
+  function handleCopySingleWhatsApp(c: CompanyCandidateDossierItem) {
+    const text = formatCandidateWhatsApp(c);
+    navigator.clipboard.writeText(text).then(() => markSingleCopied(c.id, "whatsapp"));
+  }
+
+  function handleCopySingleEmail(c: CompanyCandidateDossierItem) {
+    const html = formatCandidateEmailHtml(c);
+    const plain = formatCandidateEmailPlain(c);
+    void copyEmailToClipboard(html, plain).then(() => markSingleCopied(c.id, "email"));
   }
 
   function handleExportCsv() {
@@ -96,7 +121,6 @@ export function CompanyDossierModal({
       "Principais Clientes/Marcas Atendidas",
     ];
 
-    // Garante documentos 100% livres de qualquer asterisco
     const sanitizeDoc = (doc: string) => {
       if (!doc || doc === "Não informado") return "Não informado";
       const unmasked = doc.replace(/\*/g, "").trim();
@@ -117,11 +141,14 @@ export function CompanyDossierModal({
       `"${c.companiesAttended.replace(/\r?\n/g, " ").replace(/"/g, '""')}"`,
     ]);
 
-    const csvContent = "\uFEFF" + [headers.join(";"), ...rows.map((r) => r.join(";"))].join("\r\n");
+    const csvContent =
+      "\uFEFF" + [headers.join(";"), ...rows.map((r) => r.join(";"))].join("\r\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    const filename = `resumo_candidatos_${companyName.toLowerCase().replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.csv`;
+    const filename = `resumo_candidatos_${companyName
+      .toLowerCase()
+      .replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.csv`;
     link.setAttribute("href", url);
     link.setAttribute("download", filename);
     document.body.appendChild(link);
@@ -132,6 +159,68 @@ export function CompanyDossierModal({
 
   function handlePrint() {
     window.print();
+  }
+
+  function isSingleCopied(id: string, channel: CopyChannel) {
+    return copiedSingle?.id === id && copiedSingle.channel === channel;
+  }
+
+  function renderSingleCopyButtons(c: CompanyCandidateDossierItem, compact = false) {
+    const waCopied = isSingleCopied(c.id, "whatsapp");
+    const emCopied = isSingleCopied(c.id, "email");
+    const btnBase = compact
+      ? "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold transition shadow-2xs"
+      : "inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-bold transition shadow-2xs";
+
+    return (
+      <div className="flex items-center gap-1.5 print:hidden">
+        <button
+          type="button"
+          onClick={() => handleCopySingleWhatsApp(c)}
+          className={`${btnBase} ${
+            waCopied
+              ? "border-emerald-600 bg-emerald-600 text-white"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+          }`}
+          title="Copiar este candidato formatado para WhatsApp"
+        >
+          {waCopied ? (
+            <>
+              <Check className="size-3" />
+              <span>Copiado!</span>
+            </>
+          ) : (
+            <>
+              <MessageCircle className="size-3" />
+              <span>WhatsApp</span>
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleCopySingleEmail(c)}
+          className={`${btnBase} ${
+            emCopied
+              ? "border-slate-900 bg-slate-900 text-white"
+              : "border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+          }`}
+          title="Copiar este candidato formatado em HTML rico para E-mail"
+        >
+          {emCopied ? (
+            <>
+              <Check className="size-3" />
+              <span>Copiado!</span>
+            </>
+          ) : (
+            <>
+              <Mail className="size-3" />
+              <span>E-mail</span>
+            </>
+          )}
+        </button>
+      </div>
+    );
   }
 
   return (
@@ -220,23 +309,38 @@ export function CompanyDossierModal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleCopyAll}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 font-bold transition shadow-xs ${
-                copiedAll
-                  ? "bg-emerald-600 text-white"
-                  : "bg-emerald-600 text-white hover:bg-emerald-700"
-              }`}
-              title="Copiar todos os candidatos no modelo oficial"
+              onClick={handleCopyAllWhatsApp}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 font-bold text-white shadow-xs transition hover:bg-emerald-700"
+              title="Copiar todos os candidatos formatados com negrito nativo para WhatsApp"
             >
-              {copiedAll ? (
+              {copiedAllChannel === "whatsapp" ? (
                 <>
                   <Check className="size-4" />
-                  <span>Copiado com Sucesso!</span>
+                  <span>Copiado p/ WhatsApp!</span>
                 </>
               ) : (
                 <>
-                  <Copy className="size-4" />
-                  <span>Copiar Modelo Oficial ({candidates.length})</span>
+                  <MessageCircle className="size-4" />
+                  <span>Copiar p/ WhatsApp ({candidates.length})</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopyAllEmail}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 font-bold text-white shadow-xs transition hover:bg-slate-800"
+              title="Copiar todos os candidatos em HTML formatado para Gmail, Outlook e Apple Mail"
+            >
+              {copiedAllChannel === "email" ? (
+                <>
+                  <Check className="size-4" />
+                  <span>Copiado p/ E-mail!</span>
+                </>
+              ) : (
+                <>
+                  <Mail className="size-4" />
+                  <span>Copiar p/ E-mail ({candidates.length})</span>
                 </>
               )}
             </button>
@@ -267,171 +371,275 @@ export function CompanyDossierModal({
 
         {/* CONTEÚDO PRINCIPAL */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          
           {/* VISUALIZAÇÃO 1: MODELO OFICIAL */}
           {activeView === "standard" && (
             <div className="space-y-4">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
                 <span>
-                  💡 <strong>Modelo Oficial:</strong> CPF e RG sem asteriscos para avaliação cadastral e admissional, fardamento completo, endereço e parecer profissional.
+                  {previewChannel === "whatsapp"
+                    ? "WhatsApp: títulos em *negrito* nativo, seções espaçadas, CPF/RG sem asteriscos e marcas linha a linha."
+                    : "E-mail: copia com formatação visual (negrito, caixa de parecer e lista de marcas) — sem asteriscos de texto."}
                 </span>
-                <span className="text-[11px] font-semibold text-slate-500">
-                  Pronto para WhatsApp ou E-mail
-                </span>
+                <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white p-0.5 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewChannel("whatsapp")}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      previewChannel === "whatsapp"
+                        ? "bg-emerald-600 text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Prévia: WhatsApp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewChannel("email")}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      previewChannel === "email"
+                        ? "bg-slate-900 text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Prévia: E-mail
+                  </button>
+                </div>
               </div>
 
-              {candidates.map((c, idx) => (
-                <div
-                  key={c.id}
-                  className="rounded-xl border border-slate-300 bg-white shadow-xs overflow-hidden"
-                >
-                  <div className="flex items-center justify-between border-b border-slate-200 bg-slate-100 px-4 py-2 text-xs">
-                    <span className="font-bold text-slate-700">
-                      Candidato #{idx + 1} · {c.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopySingle(c)}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 shadow-2xs transition"
-                    >
-                      {copiedId === c.id ? (
-                        <>
-                          <Check className="size-3 text-emerald-600" />
-                          <span className="text-emerald-700">Copiado!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="size-3 text-slate-500" />
-                          <span>Copiar só este</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
+              {candidates.map((c, idx) => {
+                const companiesList =
+                  c.companiesAttendedList && c.companiesAttendedList.length > 0
+                    ? c.companiesAttendedList
+                    : c.companiesAttended
+                    ? [c.companiesAttended]
+                    : [];
 
-                  <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-800 p-4 select-all bg-white overflow-x-auto">
-                    {formatCandidateStandard(c)}
-                  </pre>
-                </div>
-              ))}
+                return (
+                  <div
+                    key={c.id}
+                    className="rounded-xl border border-slate-300 bg-white shadow-xs overflow-hidden"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100 px-4 py-2 text-xs">
+                      <span className="font-bold text-slate-700">
+                        Candidato #{idx + 1} · {c.name}
+                      </span>
+                      {renderSingleCopyButtons(c)}
+                    </div>
+
+                    {previewChannel === "whatsapp" ? (
+                      <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-800 p-4 select-all bg-white overflow-x-auto">
+                        {formatCandidateWhatsApp(c)}
+                      </pre>
+                    ) : (
+                      <div className="p-4 sm:p-5 bg-white text-[13px] text-slate-900 space-y-3">
+                        <div>
+                          <div className="text-[15px] font-bold text-slate-900">{c.name}</div>
+                          {c.jobTitle && (
+                            <div className="text-xs text-slate-500">{c.jobTitle}</div>
+                          )}
+                        </div>
+
+                        <div>
+                          <div className="mb-1.5 border-b border-slate-200 pb-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                            Dados Pessoais
+                          </div>
+                          <div className="space-y-0.5 text-slate-800">
+                            <p>
+                              <strong className="text-slate-900">Nome completo:</strong> {c.name}
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">CPF:</strong>{" "}
+                              <span className="font-mono">{c.cpf}</span>
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">RG:</strong>{" "}
+                              <span className="font-mono">{c.rg}</span>
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">Data de nascimento:</strong>{" "}
+                              {c.birthDateFormatted}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="mb-1.5 border-b border-slate-200 pb-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                            Contatos
+                          </div>
+                          <div className="space-y-0.5 text-slate-800">
+                            <p>
+                              <strong className="text-slate-900">Telefone:</strong> {c.phone}
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">E-mail:</strong> {c.email}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="mb-1.5 border-b border-slate-200 pb-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                            Informações Adicionais
+                          </div>
+                          <div className="space-y-0.5 text-slate-800">
+                            <p>
+                              <strong className="text-slate-900">Uniforme:</strong>{" "}
+                              {c.uniform.formatted}
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">Possui conta no Itaú?:</strong>{" "}
+                              {c.itauAccount}
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">Endereço completo:</strong>{" "}
+                              {c.fullAddress}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="mb-1.5 border-b border-slate-200 pb-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                            Parecer
+                          </div>
+                          <div className="rounded-r-md border-l-3 border-slate-700 bg-slate-50 px-3 py-2.5 leading-relaxed text-slate-800">
+                            {c.parecerText}
+                          </div>
+                        </div>
+
+                        {companiesList.length > 0 && (
+                          <div>
+                            <div className="mb-1.5 border-b border-slate-200 pb-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                              Principais Clientes / Marcas Atendidas
+                            </div>
+                            <ul className="list-disc pl-5 space-y-0.5 text-slate-800">
+                              {companiesList.map((item, i) => (
+                                <li key={`${c.id}-company-${i}`}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 
           {/* VISUALIZAÇÃO 2: FICHAS VISUAIS CORPORATIVAS */}
           {activeView === "cards" && (
             <div className="grid grid-cols-1 gap-4">
-              {candidates.map((c, idx) => (
-                <article
-                  key={c.id}
-                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-slate-300 print:border-b print:rounded-none print:shadow-none"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3 mb-4">
-                    <div className="flex items-center gap-2.5">
-                      <span className="flex size-7 items-center justify-center rounded-lg bg-slate-800 text-xs font-bold text-white">
-                        {idx + 1}
-                      </span>
-                      <div>
-                        <h3 className="text-base font-extrabold uppercase tracking-tight text-slate-900">
-                          {c.name}
-                        </h3>
-                        <p className="text-xs text-slate-500">
-                          Nascimento: <strong>{c.birthDateFormatted}</strong>
+              {candidates.map((c, idx) => {
+                const companiesList =
+                  c.companiesAttendedList && c.companiesAttendedList.length > 0
+                    ? c.companiesAttendedList
+                    : [];
+
+                return (
+                  <article
+                    key={c.id}
+                    className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-slate-300 print:border-b print:rounded-none print:shadow-none"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3 mb-4">
+                      <div className="flex items-center gap-2.5">
+                        <span className="flex size-7 items-center justify-center rounded-lg bg-slate-800 text-xs font-bold text-white">
+                          {idx + 1}
+                        </span>
+                        <div>
+                          <h3 className="text-base font-extrabold uppercase tracking-tight text-slate-900">
+                            {c.name}
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            Nascimento: <strong>{c.birthDateFormatted}</strong>
+                          </p>
+                        </div>
+                      </div>
+
+                      {renderSingleCopyButtons(c, true)}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 text-xs">
+                      {/* Documentos */}
+                      <div className="rounded-lg bg-slate-50 p-3 border border-slate-200/80 space-y-1">
+                        <p className="font-bold uppercase text-[10px] text-slate-500 tracking-wider">
+                          Documentos (Sem Asteriscos)
+                        </p>
+                        <p className="text-slate-800">
+                          CPF: <strong className="font-mono text-slate-900">{c.cpf}</strong>
+                        </p>
+                        <p className="text-slate-800">
+                          RG: <strong className="font-mono text-slate-900">{c.rg}</strong>
+                        </p>
+                      </div>
+
+                      {/* Contatos */}
+                      <div className="rounded-lg bg-slate-50 p-3 border border-slate-200/80 space-y-1">
+                        <p className="font-bold uppercase text-[10px] text-slate-500 tracking-wider">
+                          Contatos
+                        </p>
+                        <div className="flex items-center gap-1.5 text-slate-800">
+                          <Phone className="size-3 text-slate-400" />
+                          <span className="font-semibold">{c.phone}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-slate-700">
+                          <Mail className="size-3 text-slate-400" />
+                          <span className="truncate">{c.email}</span>
+                        </div>
+                      </div>
+
+                      {/* Fardamento & Itaú */}
+                      <div className="rounded-lg bg-amber-50/70 p-3 border border-amber-200/80 space-y-1">
+                        <p className="font-bold uppercase text-[10px] text-amber-900 tracking-wider">
+                          Fardamento & Itaú
+                        </p>
+                        <p className="font-bold text-slate-800">
+                          {c.uniform.formatted}
+                        </p>
+                        <p className="text-slate-700">
+                          Conta Itaú?: <strong>{c.itauAccount}</strong>
                         </p>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleCopySingle(c)}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-2xs transition print:hidden"
-                    >
-                      {copiedId === c.id ? (
-                        <>
-                          <Check className="size-3 text-emerald-600" />
-                          <span className="text-emerald-700">Copiado!</span>
-                        </>
+                    {/* Endereço Completo */}
+                    <div className="mt-3 text-xs text-slate-700">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Endereço Completo:
+                      </p>
+                      <p className="mt-0.5 text-slate-800 font-medium">
+                        {c.fullAddress}
+                      </p>
+                    </div>
+
+                    {/* Parecer */}
+                    <div className="mt-3 border-t border-slate-100 pt-3">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
+                        Parecer
+                      </p>
+                      <p className="text-xs leading-relaxed text-slate-800 bg-slate-50 p-3 rounded-lg border border-slate-200/80">
+                        {c.parecerText}
+                      </p>
+                    </div>
+
+                    {/* Principais Clientes / Marcas */}
+                    <div className="mt-2.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                        Principais Clientes / Marcas Atendidas
+                      </p>
+                      {companiesList.length > 1 ? (
+                        <ul className="list-disc pl-5 space-y-0.5 text-xs text-slate-700 font-medium">
+                          {companiesList.map((item, i) => (
+                            <li key={`${c.id}-card-company-${i}`}>{item}</li>
+                          ))}
+                        </ul>
                       ) : (
-                        <>
-                          <Copy className="size-3 text-slate-500" />
-                          <span>Copiar</span>
-                        </>
+                        <p className="text-xs text-slate-700 font-medium">
+                          {c.companiesAttended}
+                        </p>
                       )}
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 text-xs">
-                    {/* Documentos */}
-                    <div className="rounded-lg bg-slate-50 p-3 border border-slate-200/80 space-y-1">
-                      <p className="font-bold uppercase text-[10px] text-slate-500 tracking-wider">
-                        Documentos (Sem Asteriscos)
-                      </p>
-                      <p className="text-slate-800">
-                        CPF: <strong className="font-mono text-slate-900">{c.cpf}</strong>
-                      </p>
-                      <p className="text-slate-800">
-                        RG: <strong className="font-mono text-slate-900">{c.rg}</strong>
-                      </p>
                     </div>
-
-                    {/* Contatos */}
-                    <div className="rounded-lg bg-slate-50 p-3 border border-slate-200/80 space-y-1">
-                      <p className="font-bold uppercase text-[10px] text-slate-500 tracking-wider">
-                        Contatos
-                      </p>
-                      <div className="flex items-center gap-1.5 text-slate-800">
-                        <Phone className="size-3 text-slate-400" />
-                        <span className="font-semibold">{c.phone}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 text-slate-700">
-                        <Mail className="size-3 text-slate-400" />
-                        <span className="truncate">{c.email}</span>
-                      </div>
-                    </div>
-
-                    {/* Fardamento & Itaú */}
-                    <div className="rounded-lg bg-amber-50/70 p-3 border border-amber-200/80 space-y-1">
-                      <p className="font-bold uppercase text-[10px] text-amber-900 tracking-wider">
-                        Fardamento & Itaú
-                      </p>
-                      <p className="font-bold text-slate-800">
-                        {c.uniform.formatted}
-                      </p>
-                      <p className="text-slate-700">
-                        Conta Itaú?: <strong>{c.itauAccount}</strong>
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Endereço Completo */}
-                  <div className="mt-3 text-xs text-slate-700">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                      Endereço Completo:
-                    </p>
-                    <p className="mt-0.5 text-slate-800 font-medium">
-                      {c.fullAddress}
-                    </p>
-                  </div>
-
-                  {/* Parecer */}
-                  <div className="mt-3 border-t border-slate-100 pt-3">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
-                      • PARECER:
-                    </p>
-                    <p className="text-xs leading-relaxed text-slate-800 bg-slate-50 p-3 rounded-lg border border-slate-200/80">
-                      {c.parecerText}
-                    </p>
-                  </div>
-
-                  {/* Principais Clientes / Marcas */}
-                  <div className="mt-2.5">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-0.5">
-                      Principais Clientes / Marcas Atendidas:
-                    </p>
-                    <p className="text-xs text-slate-700 font-medium">
-                      {c.companiesAttended}
-                    </p>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </div>
           )}
 
@@ -449,7 +657,7 @@ export function CompanyDossierModal({
                     <th className="px-3.5 py-2.5">Telefone</th>
                     <th className="px-3.5 py-2.5">Uniforme</th>
                     <th className="px-3.5 py-2.5">Conta Itaú?</th>
-                    <th className="px-3.5 py-2.5 text-right">Ação</th>
+                    <th className="px-3.5 py-2.5 text-right">Copiar</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -477,14 +685,10 @@ export function CompanyDossierModal({
                       <td className="px-3.5 py-2.5 text-slate-700 whitespace-nowrap">
                         {c.itauAccount}
                       </td>
-                      <td className="px-3.5 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleCopySingle(c)}
-                          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 shadow-2xs transition"
-                        >
-                          {copiedId === c.id ? "Copiado!" : "Copiar"}
-                        </button>
+                      <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex justify-end">
+                          {renderSingleCopyButtons(c, true)}
+                        </div>
                       </td>
                     </tr>
                   ))}
